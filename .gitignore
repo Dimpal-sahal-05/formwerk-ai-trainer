@@ -1,0 +1,23 @@
+# Secrets (never commit API keys)
+.env
+
+# Local database (workout history)
+data.db
+*.db
+*.sqlite3
+
+# Python
+__pycache__/
+
+# Virtual environments
+venv/
+
+# IDEs and editors
+.vscode/
+.idea/
+.ipynb_checkpoints/
+.streamlit
+
+# OS files
+.DS_Store
+Thumbs.db
