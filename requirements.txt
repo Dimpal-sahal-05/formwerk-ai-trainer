@@ -1,6 +1,6 @@
 streamlit==1.64.0
 streamlit-webrtc>=0.64.5
-mediapipe>=1.0.0
+mediapipe==0.10.21
 opencv-python-headless>=4.10.0.84
 pandas>=2.2.3
 groq>=0.12.0
