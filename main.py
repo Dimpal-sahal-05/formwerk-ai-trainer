@@ -12,10 +12,35 @@ from services.config.workout_config import EXERCISE_OPTIONS
 from services.persistence_services.exercise_repository import get_users_exercises, init_db
 from services.state.session_defaults import initial_session_defaults
 from services.tracking.metrics import sync_metrics_update
-from services.ui.style_loader import inject_local_font, inject_webrtc_styles, load_css
+from services.ui.style_loader import inject_local_font, load_css
 from services.vision.exercise_video_processor import VideoProcessorClass
 
 APP_NAME = "FormWerk AI"
+
+
+def _load_turn_secrets():
+    """streamlit-webrtc reads TURN credentials (Cloudflare keys, or a Hugging Face token)
+    from environment variables. Copy them from Streamlit secrets so they work on
+    Streamlit Community Cloud too."""
+    for name in ("CLOUDFLARE_TURN_KEY_ID", "CLOUDFLARE_TURN_KEY_API_TOKEN", "HF_TOKEN"):
+        if os.environ.get(name):
+            continue
+        try:
+            value = str(st.secrets[name]).strip()
+        except Exception:
+            continue
+        if value:
+            os.environ[name] = value
+
+
+def _turn_enabled():
+    return bool(
+        (
+            os.environ.get("CLOUDFLARE_TURN_KEY_ID")
+            and os.environ.get("CLOUDFLARE_TURN_KEY_API_TOKEN")
+        )
+        or os.environ.get("HF_TOKEN")
+    )
 
 
 def _get_groq_key():
@@ -102,6 +127,8 @@ def main():
         layout="centered",
     )
 
+    _load_turn_secrets()
+
     load_css(os.path.join(os.getcwd(), "static", "style.css"))
     inject_local_font(os.path.join(os.getcwd(), "static", "AdobeClean.otf"), "AdobeClean")
 
@@ -142,8 +169,8 @@ def main():
     with st.sidebar:
         st.title(f"🏋️‍♂️  {APP_NAME}")
 
-        if st.session_state.username:
-            st.caption(f"👤 Login as {st.session_state.username}")
+        if st.session_state.get("username"):
+            st.caption(f"👤 Login as {st.session_state.get('username')}")
 
         st.divider()
 
@@ -320,8 +347,16 @@ def main():
             key="exercise-analysis",
             mode=WebRtcMode.SENDRECV,
             video_processor_factory=VideoProcessorClass,
-            rtc_configuration={"iceServers": [{"urls": ["stun:stun.l.google.com:19302"]}]},
-            media_stream_constraints={"video": True, "audio": False},
+            # No rtc_configuration on purpose: streamlit-webrtc then picks Cloudflare TURN or a
+            # Hugging Face TURN token when set, and falls back to Google STUN otherwise.
+            media_stream_constraints={
+                "video": {
+                    "width": {"ideal": 640},
+                    "height": {"ideal": 480},
+                    "frameRate": {"ideal": 15},
+                },
+                "audio": False,
+            },
             async_processing=True,
         )
 
@@ -329,16 +364,14 @@ def main():
         # "workout_completed" / "no_pose_detected" events to the voice pipeline.
         sync_metrics_update(context)
 
+        st.caption(
+            f"Camera link: {'playing' if context.state.playing else 'waiting'} · "
+            f"TURN relay: {'on' if _turn_enabled() else 'OFF (STUN only)'}"
+        )
+
         if context.state.playing:
             time.sleep(0.25)
             st.rerun()
-
-        # Cosmetic only (button font). Newer Streamlit deprecates components.html;
-        # never let it break the app.
-        try:
-            inject_webrtc_styles()
-        except Exception:
-            pass
 
     st.divider()
 
