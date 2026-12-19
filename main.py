@@ -1,19 +1,21 @@
-import streamlit as st
-import os
+  import os
 import time
 import pandas as pd
-from streamlit_webrtc import webrtc_streamer, WebRtcMode
+import streamlit as st
+from streamlit_webrtc import WebRtcMode, webrtc_streamer
 
 from services.auth.login_wall import render_login_wall
-from services.state.session_defaults import initial_session_defaults
-from services.config.workout_config import EXERCISE_OPTIONS
-from services.ui.style_loader import load_css, inject_local_font, inject_webrtc_styles
-from services.persistence_services.exercise_repository import init_db, get_users_exercises
-from services.vision.exercise_video_processor import VideoProcessorClass
-from services.tracking.metrics import sync_metrics_update
 from services.coaching.llm import LLMCoach
 from services.coaching.tts import TextToSpeech
 from services.coaching.voice_pipeline import VoicePipeline, autoplay_audio
+from services.config.workout_config import EXERCISE_OPTIONS
+from services.persistence_services.exercise_repository import get_users_exercises, init_db
+from services.state.session_defaults import initial_session_defaults
+from services.tracking.metrics import sync_metrics_update
+from services.ui.style_loader import inject_local_font, inject_webrtc_styles, load_css
+from services.vision.exercise_video_processor import VideoProcessorClass
+
+APP_NAME = "FormWerk AI"
 
 
 def _get_groq_key():
@@ -53,9 +55,7 @@ def _get_groq_key():
 def _build_voice_pipeline(api_key, source):
     """Always returns a working pipeline.
 
-    Old code set voice_pipeline = None on ANY error (missing key, secrets file,
-    import problem) and never told the user, so there was no voice and no note.
-    Now: without a Groq key the coach uses built-in phrases (gTTS still speaks),
+    Without a Groq key the coach uses built-in phrases (gTTS still speaks),
     and the reason is stored in session_state.voice_init_note for the sidebar.
     """
     groq_client = None
@@ -64,9 +64,13 @@ def _build_voice_pipeline(api_key, source):
     if not api_key:
         cwd = os.getcwd()
         env_path = os.path.join(cwd, ".env")
-        env_state = "exists but has no readable GROQ_API_KEY=... line" if os.path.exists(env_path) else "does NOT exist"
+        env_state = (
+            "exists but has no readable GROQ_API_KEY=... line"
+            if os.path.exists(env_path)
+            else "does NOT exist"
+        )
         note = (
-            "GROQ_API_KEY not found. Using built-in coach phrases. "
+            "GROQ_API_KEY not found. Using built-in FormWerk AI coach phrases. "
             f"Streamlit was started from: {cwd}. "
             f".env {env_state} at {env_path}. "
             f"Also checked the environment variable and {os.path.join(cwd, '.streamlit', 'secrets.toml')}."
@@ -74,9 +78,10 @@ def _build_voice_pipeline(api_key, source):
     else:
         try:
             from groq import Groq
+
             groq_client = Groq(api_key=api_key, timeout=8.0, max_retries=0)
         except Exception as e:
-            note = f"Groq setup failed ({type(e).__name__}: {e}). Using built-in coach phrases."
+            note = f"Groq setup failed ({type(e).__name__}: {e}). Using built-in FormWerk AI coach phrases."
 
     st.session_state.voice_init_note = note
 
@@ -92,9 +97,9 @@ def _speak(result):
 def main():
     st.set_page_config(
         page_icon="🏋️‍♀️",
-        page_title="AI Real-time GYM Coach",
+        page_title=f"{APP_NAME} — Real-Time Gym Coach",
         initial_sidebar_state="expanded",
-        layout="centered"
+        layout="centered",
     )
 
     load_css(os.path.join(os.getcwd(), "static", "style.css"))
@@ -109,8 +114,7 @@ def main():
 
     # Rebuild if missing, or if it is an old object left in this browser session
     # from before the update (old LLMCoach has no last_error attribute).
-    # Also rebuild when a key is available now but the pipeline was built without one
-    # (that is why adding the key did not help until the browser tab was refreshed).
+    # Also rebuild when a key is available now but the pipeline was built without one.
     api_key, key_source = _get_groq_key()
     existing = st.session_state.get("voice_pipeline")
     needs_rebuild = (
@@ -120,21 +124,23 @@ def main():
     )
     if needs_rebuild:
         st.session_state.voice_pipeline = _build_voice_pipeline(api_key, key_source)
-        st.session_state.groq_init_failed = bool(api_key) and st.session_state.voice_pipeline.llm.client is None
+        st.session_state.groq_init_failed = (
+            bool(api_key) and st.session_state.voice_pipeline.llm.client is None
+        )
         st.session_state.voice_key_source = key_source
 
     # The old LLMCoach has no last_error and crashes when client is None.
     if not hasattr(st.session_state.voice_pipeline.llm, "last_error"):
         st.error(
             "services/coaching/llm.py is still the OLD version. "
-            "Replace it with the new llm.py, then restart Streamlit."
+            "Replace it with the new llm.py, then restart FormWerk AI."
         )
         st.stop()
 
     workout_started = st.session_state.get("workout_started", False)
 
     with st.sidebar:
-        st.title("🏋️‍♂️  AI Coach")
+        st.title(f"🏋️‍♂️  {APP_NAME}")
 
         if st.session_state.username:
             st.caption(f"👤 Login as {st.session_state.username}")
@@ -145,14 +151,16 @@ def main():
 
         if not workout_started:
             plan_exercise = st.selectbox("Exercise", options=EXERCISE_OPTIONS, key="plan_exercise")
-
             plan_sets = st.number_input("Sets", min_value=0, max_value=50, key="plan_sets", step=1)
-
-            plan_reps = st.number_input("Reps per Set", min_value=0, max_value=50, key="plan_reps", step=1)
+            plan_reps = st.number_input(
+                "Reps per Set", min_value=0, max_value=50, key="plan_reps", step=1
+            )
 
             st.markdown("")
 
-            start_session_button = st.button("Start Workout", use_container_width=True, key="start_session_button")
+            start_session_button = st.button(
+                "Start Workout", use_container_width=True, key="start_session_button"
+            )
 
             if start_session_button:
                 st.session_state.exercise_type = plan_exercise
@@ -163,11 +171,13 @@ def main():
                 st.session_state.set_cycle_started_at = time.time()
                 st.session_state.last_saved_sets_completed = 0
 
-                _speak(st.session_state.voice_pipeline.process_event(
-                    event="workout_started",
-                    exercise=plan_exercise,
-                    metrics={}
-                ))
+                _speak(
+                    st.session_state.voice_pipeline.process_event(
+                        event="workout_started",
+                        exercise=plan_exercise,
+                        metrics={},
+                    )
+                )
 
                 st.session_state.last_notified_sets_completed = 0
                 st.session_state.last_notified_workout_complete = False
@@ -179,16 +189,20 @@ def main():
 
             st.info(f"**{exercise}** -- {sets} Sets / {reps} Reps")
 
-            end_session_button = st.button("End Workout", key="end_session_button", use_container_width=True)
+            end_session_button = st.button(
+                "End Workout", key="end_session_button", use_container_width=True
+            )
 
             if end_session_button:
                 st.session_state.workout_started = False
 
-                _speak(st.session_state.voice_pipeline.process_event(
-                    event="workout_completed",
-                    exercise=exercise,
-                    metrics={}
-                ))
+                _speak(
+                    st.session_state.voice_pipeline.process_event(
+                        event="workout_completed",
+                        exercise=exercise,
+                        metrics={},
+                    )
+                )
 
                 st.rerun()
 
@@ -240,14 +254,14 @@ def main():
                 st.metric("Torso Angle", f"{st.session_state.torso_angle}°")
                 st.metric("Balance Status", st.session_state.balance_status)
 
-        # ---- Voice coach status + test button (so problems are visible) ----
+        # ---- Voice coach status + test button ----
         st.divider()
         st.subheader("🔊 Voice Coach")
 
         pipeline = st.session_state.voice_pipeline
 
         if st.button("Test voice", key="test_voice_button", use_container_width=True):
-            test_text = "Voice test. Your AI coach is ready!"
+            test_text = f"Voice test. Your {APP_NAME} coach is ready!"
             try:
                 st.session_state.audio_to_play = pipeline.tts.speak(test_text)
                 st.session_state.coach_feedback = test_text
@@ -268,21 +282,21 @@ def main():
         if tts_error:
             st.error(f"{tts_error}\n\ngTTS needs an internet connection.")
 
-    st.title("AI Real-time GYM Coach")
+    st.title(APP_NAME)
     st.markdown("#### Real-time pose detection with proactive AI voice coaching")
 
-    # FIX: do NOT clear audio_to_play after rendering. The app reruns every 0.25 s;
+    # Do NOT clear audio_to_play after rendering. The app reruns every 0.25 s;
     # if the <audio> element disappears on the next rerun, the sound is cut off.
     if st.session_state.get("audio_to_play"):
         autoplay_audio(st.session_state.audio_to_play)
 
     if st.session_state.get("coach_feedback"):
         st.markdown("")
-        st.success(f"🤖 **Coach:** {st.session_state.coach_feedback}")
+        st.success(f"🤖 **{APP_NAME} Coach:** {st.session_state.coach_feedback}")
 
     if not workout_started:
         st.markdown(
-            """
+            f"""
             <div style="
                 border: 10px dashed #444;
                 border-radius: 0px;
@@ -292,7 +306,7 @@ def main():
                 margin-top: 32px;
                 margin-bottom: 32px;
             ">
-                <h2 style="color:#ccc; margin-bottom:8px;">👈 Set your workout plan</h2>
+                <h2 style="color:#ccc; margin-bottom:8px;">👈 Set your {APP_NAME} workout plan</h2>
                 <p style="font-size:1.05rem;">
                     Choose your exercise, sets and reps in the sidebar,<br>
                     then click <strong>Start Workout</strong> to activate the camera and AI coach.
@@ -307,16 +321,12 @@ def main():
             mode=WebRtcMode.SENDRECV,
             video_processor_factory=VideoProcessorClass,
             rtc_configuration={"iceServers": [{"urls": ["stun:stun.l.google.com:19302"]}]},
-            media_stream_constraints={
-                "video": True,
-                "audio": False
-            },
-            async_processing=True
+            media_stream_constraints={"video": True, "audio": False},
+            async_processing=True,
         )
 
         # sync_metrics_update already sends the "form_check" / "set_completed" /
         # "workout_completed" / "no_pose_detected" events to the voice pipeline.
-        # The extra form_check call that was here duplicated it, so it is removed.
         sync_metrics_update(context)
 
         if context.state.playing:
@@ -341,11 +351,11 @@ def main():
 
         arr = [
             {
-                "Exercise": row['exercise_name'],
-                "Reps": row['reps'],
-                "Sets": row['sets'],
-                "Time (sec)": row['time'],
-                "Date": row['created_at']
+                "Exercise": row["exercise_name"],
+                "Reps": row["reps"],
+                "Sets": row["sets"],
+                "Time (sec)": row["time"],
+                "Date": row["created_at"],
             }
             for row in history_rows
         ]
@@ -354,16 +364,19 @@ def main():
 
         if not df.empty:
             df["Date"] = pd.to_datetime(df["Date"]).dt.date
-            agg_df = df.groupby(["Exercise", "Date"]).agg({
-                "Reps": 'sum',
-                "Sets": "sum",
-                "Time (sec)": "sum"
-            }).reset_index()
+            agg_df = (
+                df.groupby(["Exercise", "Date"])
+                .agg({"Reps": "sum", "Sets": "sum", "Time (sec)": "sum"})
+                .reset_index()
+            )
             agg_df.index += 1
-            st.table(agg_df, border="horizontal")
+            try:
+                st.table(agg_df, border="horizontal")
+            except TypeError:
+                st.table(agg_df)
         else:
             st.info("No workout history found.")
 
 
 if __name__ == "__main__":
-    main()   
+    main()
