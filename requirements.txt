@@ -4,7 +4,7 @@ mediapipe>=1.0.0
 opencv-python-headless>=4.10.0.84
 numpy<2
 pandas>=2.2.3,<3
-pyarrow>=20.0.0
+pyarrow>=18.0.0,<22
 groq>=0.12.0
 gtts>=2.5.3
 python-dotenv>=1.2.2
