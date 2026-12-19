@@ -1,5 +1,8 @@
+import json
 import os
 import time
+import urllib.parse
+import urllib.request
 import pandas as pd
 import streamlit as st
 from streamlit_webrtc import WebRtcMode, webrtc_streamer
@@ -18,29 +21,73 @@ from services.vision.exercise_video_processor import VideoProcessorClass
 APP_NAME = "FormWerk AI"
 
 
+def _get_secret(name):
+    """Environment variable first, then Streamlit secrets. Never raises."""
+    value = os.environ.get(name, "").strip()
+    if value:
+        return value
+    try:
+        return str(st.secrets[name]).strip()
+    except Exception:
+        return ""
+
+
 def _load_turn_secrets():
-    """streamlit-webrtc reads TURN credentials (Cloudflare keys, or a Hugging Face token)
-    from environment variables. Copy them from Streamlit secrets so they work on
-    Streamlit Community Cloud too."""
-    for name in ("CLOUDFLARE_TURN_KEY_ID", "CLOUDFLARE_TURN_KEY_API_TOKEN", "HF_TOKEN"):
-        if os.environ.get(name):
-            continue
-        try:
-            value = str(st.secrets[name]).strip()
-        except Exception:
-            continue
+    """streamlit-webrtc reads the Cloudflare TURN keys from environment variables.
+    Copy them from Streamlit secrets so they work on Streamlit Community Cloud too."""
+    for name in ("CLOUDFLARE_TURN_KEY_ID", "CLOUDFLARE_TURN_KEY_API_TOKEN"):
+        value = _get_secret(name)
         if value:
             os.environ[name] = value
 
 
-def _turn_enabled():
-    return bool(
-        (
-            os.environ.get("CLOUDFLARE_TURN_KEY_ID")
-            and os.environ.get("CLOUDFLARE_TURN_KEY_API_TOKEN")
-        )
-        or os.environ.get("HF_TOKEN")
+@st.cache_data(ttl=3600, show_spinner=False)
+def _fetch_metered_ice_servers(app_name, api_key):
+    """Free TURN credentials from Metered (https://www.metered.ca/tools/openrelay/).
+    Raises on failure, so a failed lookup is never cached."""
+    app_name = app_name.strip().replace("https://", "").replace(".metered.live", "").strip("/")
+    url = (
+        f"https://{urllib.parse.quote(app_name, safe='')}.metered.live"
+        f"/api/v1/turn/credentials?apiKey={urllib.parse.quote(api_key, safe='')}"
     )
+    request = urllib.request.Request(url, headers={"User-Agent": "formwerk-ai"})
+    with urllib.request.urlopen(request, timeout=8) as response:
+        servers = json.loads(response.read())
+    if not isinstance(servers, list) or not servers:
+        raise ValueError("unexpected response from Metered")
+    return servers
+
+
+def get_ice_servers():
+    """Returns ICE server list for webrtc_streamer (Metered TURN if configured, else STUN)."""
+    app_name = _get_secret("METERED_APP_NAME")
+    api_key = _get_secret("METERED_API_KEY")
+    if app_name and api_key:
+        servers = _fetch_metered_ice_servers(app_name, api_key)
+        return servers, f"Metered TURN OK ({len(servers)} servers)"
+    return [{"urls": ["stun:stun.l.google.com:19302"]}], "Google STUN fallback"
+
+
+def _build_rtc_configuration():
+    """Returns (rtc_configuration or None, status text).
+
+    None lets streamlit-webrtc choose by itself (Cloudflare TURN if its keys are set,
+    otherwise Google STUN)."""
+    status = None
+
+    app_name = _get_secret("METERED_APP_NAME")
+    api_key = _get_secret("METERED_API_KEY")
+    if app_name and api_key:
+        try:
+            servers, status = get_ice_servers()
+            return {"iceServers": servers}, status
+        except Exception as e:
+            status = f"Metered TURN FAILED ({type(e).__name__}: {e})"
+
+    if _get_secret("CLOUDFLARE_TURN_KEY_ID") and _get_secret("CLOUDFLARE_TURN_KEY_API_TOKEN"):
+        return None, (status + " | " if status else "") + "Cloudflare TURN keys set (check logs if no video)"
+
+    return None, status or "No TURN configured (STUN only)"
 
 
 def _get_groq_key():
@@ -56,8 +103,6 @@ def _get_groq_key():
     except Exception:
         pass
 
-    # Windows editors often save .env as UTF-8 with BOM or UTF-16 (PowerShell "echo >"),
-    # which makes the first line start with an invisible character. Try those encodings.
     env_path = os.path.join(os.getcwd(), ".env")
     for encoding in ("utf-8-sig", "utf-16"):
         try:
@@ -78,11 +123,7 @@ def _get_groq_key():
 
 
 def _build_voice_pipeline(api_key, source):
-    """Always returns a working pipeline.
-
-    Without a Groq key the coach uses built-in phrases (gTTS still speaks),
-    and the reason is stored in session_state.voice_init_note for the sidebar.
-    """
+    """Always returns a working pipeline."""
     groq_client = None
     note = None
 
@@ -139,9 +180,6 @@ def main():
 
     initial_session_defaults()
 
-    # Rebuild if missing, or if it is an old object left in this browser session
-    # from before the update (old LLMCoach has no last_error attribute).
-    # Also rebuild when a key is available now but the pipeline was built without one.
     api_key, key_source = _get_groq_key()
     existing = st.session_state.get("voice_pipeline")
     needs_rebuild = (
@@ -156,7 +194,6 @@ def main():
         )
         st.session_state.voice_key_source = key_source
 
-    # The old LLMCoach has no last_error and crashes when client is None.
     if not hasattr(st.session_state.voice_pipeline.llm, "last_error"):
         st.error(
             "services/coaching/llm.py is still the OLD version. "
@@ -281,7 +318,6 @@ def main():
                 st.metric("Torso Angle", f"{st.session_state.torso_angle}°")
                 st.metric("Balance Status", st.session_state.balance_status)
 
-        # ---- Voice coach status + test button ----
         st.divider()
         st.subheader("🔊 Voice Coach")
 
@@ -312,8 +348,6 @@ def main():
     st.title(APP_NAME)
     st.markdown("#### Real-time pose detection with proactive AI voice coaching")
 
-    # Do NOT clear audio_to_play after rendering. The app reruns every 0.25 s;
-    # if the <audio> element disappears on the next rerun, the sound is cut off.
     if st.session_state.get("audio_to_play"):
         autoplay_audio(st.session_state.audio_to_play)
 
@@ -343,12 +377,13 @@ def main():
             unsafe_allow_html=True,
         )
     else:
+        rtc_config, turn_status = _build_rtc_configuration()
+
         context = webrtc_streamer(
             key="exercise-analysis",
             mode=WebRtcMode.SENDRECV,
             video_processor_factory=VideoProcessorClass,
-            # No rtc_configuration on purpose: streamlit-webrtc then picks Cloudflare TURN or a
-            # Hugging Face TURN token when set, and falls back to Google STUN otherwise.
+            rtc_configuration=rtc_config,
             media_stream_constraints={
                 "video": {
                     "width": {"ideal": 640},
@@ -360,13 +395,11 @@ def main():
             async_processing=True,
         )
 
-        # sync_metrics_update already sends the "form_check" / "set_completed" /
-        # "workout_completed" / "no_pose_detected" events to the voice pipeline.
         sync_metrics_update(context)
 
         st.caption(
             f"Camera link: {'playing' if context.state.playing else 'waiting'} · "
-            f"TURN relay: {'on' if _turn_enabled() else 'OFF (STUN only)'}"
+            f"{turn_status}"
         )
 
         if context.state.playing:
