@@ -1,3 +1,4 @@
+import os
 from services.config.workout_config import PROMPT
 
 # The pipeline sends two events that the original PROMPT did not describe.
@@ -33,13 +34,25 @@ FALLBACK_CUES = [
     ("losing balance", "Plant your feet and keep your balance."),
 ]
 
+DEFAULT_GROQ_MODEL = "openai/gpt-oss-120b"
+FALLBACK_GROQ_MODELS = ("openai/gpt-oss-20b",)
+
 
 class LLMCoach:
-    def __init__(self, groq_client=None):
+    def __init__(self, groq_client=None, model=None):
         self.client = groq_client
+        configured_model = (model or os.environ.get("GROQ_MODEL", "")).strip()
+        self.model = configured_model or DEFAULT_GROQ_MODEL
         self.history = []
         self.system_prompt = PROMPT + EXTRA_PROMPT
         self.last_error = None  # shown in the sidebar so failures are not silent
+
+    def _candidate_models(self):
+        models = [self.model]
+        for fallback in FALLBACK_GROQ_MODELS:
+            if fallback not in models:
+                models.append(fallback)
+        return models
 
     def give_feedback(self, event, issue):
         prompt = f"Event: {event}"
@@ -48,28 +61,35 @@ class LLMCoach:
             prompt += f" Form Issue: {issue}"
 
         if self.client is not None:
-            try:
-                messages = [
-                    {"role": "system", "content": self.system_prompt},
-                    *self.history[-10:],
-                    {"role": "user", "content": prompt},
-                ]
+            messages = [
+                {"role": "system", "content": self.system_prompt},
+                *self.history[-10:],
+                {"role": "user", "content": prompt},
+            ]
 
-                response = self.client.chat.completions.create(
-                    model="llama-3.3-70b-versatile",
-                    messages=messages,
-                    temperature=0.4,
-                )
+            last_exception = None
+            for model_name in self._candidate_models():
+                try:
+                    response = self.client.chat.completions.create(
+                        model=model_name,
+                        messages=messages,
+                        temperature=0.4,
+                    )
 
-                text = (response.choices[0].message.content or "").strip()
+                    text = (response.choices[0].message.content or "").strip()
 
-                if text:
-                    self.history.append({"role": "user", "content": prompt})
-                    self.history.append({"role": "assistant", "content": text})
-                    self.last_error = None
-                    return text
-            except Exception as e:
-                self.last_error = f"Groq error: {type(e).__name__}: {e}"
+                    if text:
+                        self.model = model_name
+                        self.history.append({"role": "user", "content": prompt})
+                        self.history.append({"role": "assistant", "content": text})
+                        self.last_error = None
+                        return text
+                except Exception as e:
+                    last_exception = e
+                    continue
+
+            if last_exception is not None:
+                self.last_error = f"Groq error: {type(last_exception).__name__}: {last_exception}"
 
         return self._fallback(event, issue)
 
