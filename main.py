@@ -7,7 +7,6 @@ import pandas as pd
 import streamlit as st
 from streamlit_webrtc import WebRtcMode, webrtc_streamer
 
-from services.auth.login_wall import render_login_wall
 from services.coaching.llm import LLMCoach
 from services.coaching.tts import TextToSpeech
 from services.coaching.voice_pipeline import VoicePipeline, autoplay_audio
@@ -19,6 +18,7 @@ from services.ui.style_loader import inject_local_font, load_css
 from services.vision.exercise_video_processor import VideoProcessorClass
 
 APP_NAME = "FormWerk AI"
+ENABLE_LOGIN_WALL = False
 
 
 def _get_secret(name):
@@ -200,6 +200,13 @@ def _speak(result):
         st.session_state.audio_to_play, st.session_state.coach_feedback = result
 
 
+def _button(label, key):
+    try:
+        return st.button(label, width="stretch", key=key)
+    except TypeError:
+        return st.button(label, use_container_width=True, key=key)
+
+
 def main():
     st.set_page_config(
         page_icon="🏋️‍♀️",
@@ -215,10 +222,14 @@ def main():
 
     init_db()
 
-    if not render_login_wall():
-        return
+    if ENABLE_LOGIN_WALL:
+        from services.auth.login_wall import render_login_wall
+
+        if not render_login_wall():
+            return
 
     initial_session_defaults()
+    st.session_state.setdefault("user_id", 0)
 
     api_key, key_source = _get_groq_key()
     existing = st.session_state.get("voice_pipeline")
@@ -245,9 +256,7 @@ def main():
 
     with st.sidebar:
         st.title(f"🏋️‍♂️  {APP_NAME}")
-
-        if st.session_state.get("username"):
-            st.caption(f"👤 Login as {st.session_state.get('username')}")
+        st.caption("Guest demo mode (no login required)")
 
         st.divider()
 
@@ -262,11 +271,7 @@ def main():
 
             st.markdown("")
 
-            start_session_button = st.button(
-                "Start Workout", use_container_width=True, key="start_session_button"
-            )
-
-            if start_session_button:
+            if _button("Start Workout", "start_session_button"):
                 st.session_state.exercise_type = plan_exercise
                 st.session_state.target_sets = int(plan_sets)
                 st.session_state.reps_per_set = int(plan_reps)
@@ -293,11 +298,7 @@ def main():
 
             st.info(f"**{exercise}** -- {sets} Sets / {reps} Reps")
 
-            end_session_button = st.button(
-                "End Workout", key="end_session_button", use_container_width=True
-            )
-
-            if end_session_button:
+            if _button("End Workout", "end_session_button"):
                 st.session_state.workout_started = False
 
                 _speak(
@@ -363,7 +364,7 @@ def main():
 
         pipeline = st.session_state.voice_pipeline
 
-        if st.button("Test voice", key="test_voice_button", use_container_width=True):
+        if _button("Test voice", "test_voice_button"):
             test_text = f"Voice test. Your {APP_NAME} coach is ready!"
             try:
                 st.session_state.audio_to_play = pipeline.tts.speak(test_text)
@@ -460,7 +461,7 @@ def main():
                 "Exercise": row["exercise_name"],
                 "Reps": row["reps"],
                 "Sets": row["sets"],
-                "Time (sec)": row["time"],
+                "Time (sec)": round(float(row["time"]), 1),
                 "Date": row["created_at"],
             }
             for row in history_rows
@@ -475,6 +476,7 @@ def main():
                 .agg({"Reps": "sum", "Sets": "sum", "Time (sec)": "sum"})
                 .reset_index()
             )
+            agg_df["Time (sec)"] = agg_df["Time (sec)"].round(1)
             agg_df.index += 1
             try:
                 st.table(agg_df, border="horizontal")
