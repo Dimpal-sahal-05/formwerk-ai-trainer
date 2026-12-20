@@ -58,13 +58,47 @@ def _fetch_metered_ice_servers(app_name, api_key):
     return servers
 
 
+def _build_static_metered_servers(username, credential):
+    """Builds ICE servers from static Metered TURN username/password credentials."""
+    return [
+        {"urls": "stun:stun.relay.metered.ca:80"},
+        {
+            "urls": "turn:global.relay.metered.ca:80",
+            "username": username,
+            "credential": credential,
+        },
+        {
+            "urls": "turn:global.relay.metered.ca:80?transport=tcp",
+            "username": username,
+            "credential": credential,
+        },
+        {
+            "urls": "turn:global.relay.metered.ca:443",
+            "username": username,
+            "credential": credential,
+        },
+        {
+            "urls": "turns:global.relay.metered.ca:443?transport=tcp",
+            "username": username,
+            "credential": credential,
+        },
+    ]
+
+
 def get_ice_servers():
-    """Returns ICE server list for webrtc_streamer (Metered TURN if configured, else STUN)."""
+    """Returns (servers, status_text) for webrtc_streamer."""
     app_name = _get_secret("METERED_APP_NAME")
     api_key = _get_secret("METERED_API_KEY")
     if app_name and api_key:
         servers = _fetch_metered_ice_servers(app_name, api_key)
         return servers, f"Metered TURN OK ({len(servers)} servers)"
+
+    turn_username = _get_secret("METERED_TURN_USERNAME")
+    turn_credential = _get_secret("METERED_TURN_CREDENTIAL")
+    if turn_username and turn_credential:
+        servers = _build_static_metered_servers(turn_username, turn_credential)
+        return servers, "Metered static TURN configured"
+
     return [{"urls": ["stun:stun.l.google.com:19302"]}], "Google STUN fallback"
 
 
@@ -83,6 +117,12 @@ def _build_rtc_configuration():
             return {"iceServers": servers}, status
         except Exception as e:
             status = f"Metered TURN FAILED ({type(e).__name__}: {e})"
+
+    turn_username = _get_secret("METERED_TURN_USERNAME")
+    turn_credential = _get_secret("METERED_TURN_CREDENTIAL")
+    if turn_username and turn_credential:
+        servers = _build_static_metered_servers(turn_username, turn_credential)
+        return {"iceServers": servers}, "Metered static TURN configured"
 
     if _get_secret("CLOUDFLARE_TURN_KEY_ID") and _get_secret("CLOUDFLARE_TURN_KEY_API_TOKEN"):
         return None, (status + " | " if status else "") + "Cloudflare TURN keys set (check logs if no video)"
